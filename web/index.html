@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TomAppSwitcher</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <input type="file" id="hidden-file-input" style="display:none">
+  <input type="file" id="hidden-icon-input" accept="image/*,.ico" style="display:none">
+
+  <div id="app-container">
+    <!-- Header Bar (draggable region for frameless overlay) -->
+    <header id="app-header" data-tauri-drag-region>
+      <div class="header-left" data-tauri-drag-region>
+        <span class="app-brand" data-tauri-drag-region>TomAppSwitcher</span>
+        <span id="hotkey-pill" class="hotkey-pill" title="Configured global hotkey">Alt+Space</span>
+      </div>
+
+      <div class="header-center">
+        <div class="mode-toggle-group">
+          <button type="button" id="btn-mode-switch" class="mode-btn active" title="Switch Mode (Click or press Quick Key to focus/launch)">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="17 1 21 5 17 9"></polyline>
+              <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
+              <polyline points="7 23 3 19 7 15"></polyline>
+              <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
+            </svg>
+            Switch
+          </button>
+          <button type="button" id="btn-mode-edit" class="mode-btn" title="Edit Mode (Configure or reorder static cells)">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 20h9"></path>
+              <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+            </svg>
+            Edit
+          </button>
+        </div>
+      </div>
+
+      <div class="header-right">
+        <button type="button" id="btn-refresh" class="icon-btn" title="Refresh running apps">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="23 4 23 10 17 10"></polyline>
+            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+          </svg>
+        </button>
+        <button type="button" id="btn-settings" class="icon-btn" title="Settings">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+        <button type="button" id="btn-hide" class="icon-btn" title="Hide to tray (Esc)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Static Grid Area -->
+    <main id="app-main">
+      <div id="switcher-grid-wrapper">
+        <div id="switcher-grid"></div>
+      </div>
+    </main>
+
+    <!-- Unpinned Running Apps Strip (enabled by default) -->
+    <section id="unpinned-bar" class="hidden" aria-label="Other Running Apps">
+      <div class="unpinned-label">Running</div>
+      <div id="unpinned-list" class="unpinned-list"></div>
+    </section>
+
+    <!-- Status / Hint Bar -->
+    <footer id="app-footer">
+      <div id="status-hint">
+        <span class="hint-key">Click</span> / <span class="hint-key">Quick Key</span> / <span class="hint-key">Arrows+Enter</span> to switch or launch &middot; <span class="hint-key">Shift+Click</span> new instance &middot; <span class="hint-key">Esc</span> hide
+      </div>
+    </footer>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- Context Menu (Right-click in Switch Mode) -->
+  <div id="context-menu" class="context-menu hidden">
+    <button type="button" class="context-item" id="ctx-switch">Switch / Focus</button>
+    <button type="button" class="context-item hidden" id="ctx-pick-window">Choose Window...</button>
+    <button type="button" class="context-item" id="ctx-new-instance">Launch New Instance</button>
+    <button type="button" class="context-item hidden" id="ctx-close-window">Close Window</button>
+    <div class="context-divider"></div>
+    <button type="button" class="context-item" id="ctx-edit-cell">Edit Cell...</button>
+  </div>
+
+  <!-- Modal: Multi-Window Picker -->
+  <div id="modal-picker" class="modal-backdrop hidden">
+    <div class="modal-card modal-card-compact">
+      <div class="modal-header">
+        <h3 id="picker-title">Choose Window</h3>
+        <button type="button" class="modal-close" id="btn-close-picker">&times;</button>
+      </div>
+      <div id="picker-list" class="picker-list"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Edit Static Cell -->
+  <div id="modal-edit" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="edit-modal-title">Edit Cell (Row 1, Col 1)</h3>
+        <button type="button" class="modal-close" id="btn-close-edit">&times;</button>
+      </div>
+      <div class="modal-body">
+        <!-- Quick Pick from Running Apps -->
+        <div class="pick-running-box">
+          <div class="pick-running-header">
+            <span>Auto-fill from a currently open window</span>
+            <button type="button" id="btn-toggle-running-picker" class="btn secondary btn-sm">Pick Running App</button>
+          </div>
+          <div id="running-picker-panel" class="running-picker-panel hidden">
+            <input type="text" id="running-picker-filter" placeholder="Filter running windows...">
+            <div id="running-picker-list" class="running-picker-list"></div>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group" style="flex: 3;">
+            <label for="edit-name">Display Name</label>
+            <input type="text" id="edit-name" placeholder="e.g. Visual Studio Code">
+          </div>
+          <div class="form-group" style="flex: 1;">
+            <label for="edit-quick-key">Quick Key</label>
+            <input type="text" id="edit-quick-key" maxlength="1" placeholder="1-9 / A-Z" style="text-transform: uppercase; text-align: center;">
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="edit-path">Launch Target (Executable / App / File / URL)</label>
+          <div class="input-with-button">
+            <input type="text" id="edit-path" placeholder="C:\Program Files\... or /Applications/...">
+            <button type="button" id="btn-browse-file" class="btn secondary">Browse</button>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="edit-args">Launch Arguments (Optional)</label>
+          <input type="text" id="edit-args" placeholder="e.g. --profile-directory=Default">
+        </div>
+
+        <div class="form-group">
+          <label for="edit-icon">Custom Icon Image (Optional)</label>
+          <div class="input-with-button">
+            <input type="text" id="edit-icon" placeholder="Leave empty for auto-extracted icon">
+            <button type="button" id="btn-browse-icon" class="btn secondary">Browse</button>
+          </div>
+        </div>
+
+        <div id="icon-preview-box" class="icon-preview-container">
+          <span class="preview-label">Icon Preview:</span>
+          <img id="edit-icon-preview" src="" alt="Preview" class="hidden">
+          <span id="no-icon-text">Auto Extracted Icon</span>
+        </div>
+
+        <details class="advanced-section">
+          <summary>Window Matching Rules (Advanced)</summary>
+          <div class="advanced-body">
+            <div class="form-row">
+              <div class="form-group half">
+                <label for="edit-match-exe">Executable / Process Name</label>
+                <input type="text" id="edit-match-exe" placeholder="e.g. Code.exe">
+              </div>
+              <div class="form-group half">
+                <label for="edit-match-appid">App ID / Bundle ID / WM_CLASS</label>
+                <input type="text" id="edit-match-appid" placeholder="e.g. com.microsoft.VSCode">
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="edit-match-title">Window Title Filter (Substring or /regex/)</label>
+              <input type="text" id="edit-match-title" placeholder="e.g. Work or /backend|api/">
+            </div>
+          </div>
+        </details>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-delete-app" class="btn danger">Clear Cell</button>
+        <div class="modal-footer-right">
+          <button type="button" id="btn-cancel-edit" class="btn secondary">Cancel</button>
+          <button type="button" id="btn-save-edit" class="btn primary">Save Cell</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Global Settings -->
+  <div id="modal-settings" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>TomAppSwitcher Settings</h3>
+        <button type="button" class="modal-close" id="btn-close-settings">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-row">
+          <div class="form-group half">
+            <label for="setting-rows">Rows (1-20)</label>
+            <input type="number" id="setting-rows" min="1" max="20" value="4">
+          </div>
+          <div class="form-group half">
+            <label for="setting-cols">Columns (1-20)</label>
+            <input type="number" id="setting-cols" min="1" max="20" value="4">
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group half">
+            <label for="setting-width">Cell Width (px)</label>
+            <input type="number" id="setting-width" min="80" max="400" value="156">
+          </div>
+          <div class="form-group half">
+            <label for="setting-height">Cell Height (px)</label>
+            <input type="number" id="setting-height" min="32" max="150" value="48">
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group half">
+            <label for="setting-hotkey">Global Hotkey</label>
+            <div class="input-with-button hotkey-recorder-wrap">
+              <input type="text" id="setting-hotkey" class="hotkey-recorder-input" readonly value="Alt+Space" placeholder="Click to record..." title="Click and press a key combination to record">
+              <button type="button" id="btn-record-hotkey" class="btn secondary btn-sm">Record</button>
+            </div>
+            <span id="hotkey-recorder-hint" class="field-hint">Click field or Record, then press keys</span>
+          </div>
+          <div class="form-group half">
+            <label for="setting-multi-window">Multi-Window Behavior</label>
+            <select id="setting-multi-window">
+              <option value="focus_recent">Focus Most Recent</option>
+              <option value="cycle">Cycle Through Windows</option>
+              <option value="show_picker">Show Window Picker</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="setting-position-mode">Overlay Position</label>
+          <select id="setting-position-mode">
+            <option value="active_monitor_center">Center on Screen (Default)</option>
+            <option value="remember_position">Remember Last Position</option>
+          </select>
+        </div>
+
+        <div class="form-group checkbox-group">
+          <label class="checkbox-label">
+            <input type="checkbox" id="setting-show-unpinned" checked>
+            <span>Show other running (non-pinned) apps strip</span>
+          </label>
+        </div>
+        <div class="form-group checkbox-group">
+          <label class="checkbox-label">
+            <input type="checkbox" id="setting-frameless" checked>
+            <span>Frameless always-on-top overlay</span>
+          </label>
+        </div>
+        <div class="form-group checkbox-group">
+          <label class="checkbox-label">
+            <input type="checkbox" id="setting-auto-hide" checked>
+            <span>Auto-hide when clicking outside (Switch Mode)</span>
+          </label>
+        </div>
+        <div class="form-group checkbox-group">
+          <label class="checkbox-label">
+            <input type="checkbox" id="setting-center-mouse">
+            <span>Center mouse cursor on activation</span>
+          </label>
+        </div>
+        <div class="form-group checkbox-group">
+          <label class="checkbox-label">
+            <input type="checkbox" id="setting-debug-logging">
+            <span>Enable debug logging to debug.log</span>
+          </label>
+        </div>
+
+        <div class="form-group">
+          <label for="setting-theme">Color Theme</label>
+          <select id="setting-theme">
+            <option value="dark">Dark Theme (Default)</option>
+            <option value="light">Light Theme</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <div class="form-group half">
+            <div class="label-with-action">
+              <label for="setting-cell-color">Cell Color</label>
+              <button type="button" id="btn-reset-cell-color" class="link-btn">Reset</button>
+            </div>
+            <div class="color-picker-input">
+              <input type="color" id="setting-cell-color" value="#1f2430">
+              <input type="text" id="setting-cell-color-text" class="color-text-input" value="#1f2430">
+            </div>
+          </div>
+          <div class="form-group half">
+            <div class="label-with-action">
+              <label for="setting-highlight-color">Highlight Color</label>
+              <button type="button" id="btn-reset-highlight-color" class="link-btn">Reset</button>
+            </div>
+            <div class="color-picker-input">
+              <input type="color" id="setting-highlight-color" value="#2c3344">
+              <input type="text" id="setting-highlight-color-text" class="color-text-input" value="#2c3344">
+            </div>
+          </div>
+        </div>
+
+        <div id="platform-status-box" class="platform-status-box hidden"></div>
+
+        <div class="form-group">
+          <label for="setting-filepath">Settings File Location</label>
+          <div class="input-with-button">
+            <input type="text" id="setting-filepath" readonly value="">
+            <button type="button" id="btn-open-settings-folder" class="btn secondary">Open Folder</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-exit-app" class="btn danger">Quit App</button>
+        <div class="modal-footer-right">
+          <button type="button" id="btn-cancel-settings" class="btn secondary">Cancel</button>
+          <button type="button" id="btn-save-settings" class="btn primary">Save &amp; Apply</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="switcher_helpers.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
