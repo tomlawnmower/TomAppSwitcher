@@ -37,7 +37,15 @@ pub fn activate_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let settings = settings::load_settings();
         let backend = platform::get_backend();
-        let running = backend.list_running_windows().unwrap_or_default();
+        let running = match backend.list_running_windows() {
+            Ok(wins) => wins,
+            Err(e) => {
+                let msg = format!("[activate_window] list_running_windows error: {}", e);
+                eprintln!("{}", msg);
+                commands::log_to_file(&msg);
+                Vec::new()
+            }
+        };
         let snapshot = matcher::build_snapshot(&settings.app_list, &running);
 
         let show_unpinned_bar =

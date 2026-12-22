@@ -189,7 +189,15 @@ pub fn resume_hotkey(app: tauri::AppHandle) -> Result<(), String> {
 pub fn get_switcher_snapshot(state: tauri::State<'_, AppState>) -> Result<SwitcherSnapshot, String> {
     let settings = settings::load_settings();
     let backend = platform::get_backend();
-    let windows = backend.list_running_windows().unwrap_or_default();
+    let windows = match backend.list_running_windows() {
+        Ok(wins) => wins,
+        Err(e) => {
+            let msg = format!("[list_running_windows] Error: {}", e);
+            eprintln!("{}", msg);
+            log_to_file(&msg);
+            Vec::new()
+        }
+    };
     let snapshot = build_snapshot(&settings.app_list, &windows);
     let has_unpinned = settings.show_unpinned_running && !snapshot.unpinned_windows.is_empty();
     state
@@ -237,7 +245,15 @@ pub fn switch_or_launch(
         });
     }
 
-    let running = backend.list_running_windows().unwrap_or_default();
+    let running = match backend.list_running_windows() {
+        Ok(wins) => wins,
+        Err(e) => {
+            let msg = format!("[switch_or_launch] list_running_windows error: {}", e);
+            eprintln!("{}", msg);
+            log_to_file(&msg);
+            Vec::new()
+        }
+    };
     let snapshot = build_snapshot(std::slice::from_ref(entry), &running);
     let matches = snapshot
         .cells

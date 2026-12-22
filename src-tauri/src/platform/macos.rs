@@ -9,7 +9,13 @@ use std::process::Command;
 pub struct MacOsBackend;
 
 fn run_jxa(script: &str) -> Result<String, String> {
-    let out = Command::new("osascript")
+    let osascript_bin = if Path::new("/usr/bin/osascript").exists() {
+        "/usr/bin/osascript"
+    } else {
+        "osascript"
+    };
+
+    let out = Command::new(osascript_bin)
         .args(["-l", "JavaScript", "-e", script])
         .output()
         .map_err(|e| format!("Failed to invoke osascript: {}", e))?;
@@ -42,80 +48,159 @@ impl PlatformBackend for MacOsBackend {
         let self_pid = std::process::id();
         let script = format!(
             r#"
-ObjC.import('AppKit');
-ObjC.import('CoreGraphics');
+(() => {{
+  ObjC.import('Foundation');
+  ObjC.import('AppKit');
+  ObjC.import('CoreGraphics');
 
-const selfPid = {};
-const ws = $.NSWorkspace.sharedWorkspace;
-const apps = ws.runningApplications;
-const frontApp = ws.frontmostApplication;
-const frontPid = frontApp ? frontApp.processIdentifier : -1;
-
-const appByPid = {{}};
-const results = [];
-
-for (let i = 0; i < apps.count; i++) {{
-  const app = apps.objectAtIndex(i);
-  if (app.activationPolicy !== $.NSApplicationActivationPolicyRegular) continue;
-  const pid = app.processIdentifier;
-  if (pid === selfPid) continue;
-  const name = app.localizedName ? ObjC.unwrap(app.localizedName) : 'App';
-  const bundleId = app.bundleIdentifier ? ObjC.unwrap(app.bundleIdentifier) : null;
-  const bundleUrl = app.bundleURL ? ObjC.unwrap(app.bundleURL.path) : null;
-  const isHidden = Boolean(app.isHidden);
-  appByPid[pid] = {{ pid, name, bundleId, bundleUrl, isHidden }};
-}}
-
-const seenPids = new Set();
-const winList = $.CGWindowListCopyWindowInfo(
-  $.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements,
-  $.kCGNullWindowID
-);
-if (winList) {{
-  const count = $.CFArrayGetCount(winList);
-  for (let i = 0; i < count; i++) {{
-    const info = ObjC.castRefToObject($.CFArrayGetValueAtIndex(winList, i));
-    const pid = Number(ObjC.unwrap(info.objectForKey('kCGWindowOwnerPID')));
-    const layer = Number(ObjC.unwrap(info.objectForKey('kCGWindowLayer')));
-    if (layer !== 0 || !appByPid[pid]) continue;
-    const winNum = Number(ObjC.unwrap(info.objectForKey('kCGWindowNumber')));
-    const titleObj = info.objectForKey('kCGWindowName');
-    const rawTitle = titleObj ? String(ObjC.unwrap(titleObj) || '') : '';
-    const app = appByPid[pid];
-    seenPids.add(pid);
-    results.push({{
-      windowId: `${{pid}}:${{winNum}}`,
-      pid: pid,
-      title: rawTitle || app.name,
-      appName: app.name,
-      executablePath: app.bundleUrl,
-      appId: app.bundleId,
-      isMinimized: false,
-      isFocused: pid === frontPid,
-      workspace: null
-    }});
+  function isNil(obj) {{
+    if (obj === null || obj === undefined) return true;
+    try {{
+      return typeof obj.isNil === 'function' && Boolean(obj.isNil());
+    }} catch (_) {{
+      return false;
+    }}
   }}
-}}
 
-// Include regular running apps that are currently minimized/hidden or on another Space
-for (const key of Object.keys(appByPid)) {{
-  const app = appByPid[key];
-  if (!seenPids.has(app.pid)) {{
-    results.push({{
-      windowId: `${{app.pid}}:0`,
-      pid: app.pid,
-      title: app.name,
-      appName: app.name,
-      executablePath: app.bundleUrl,
-      appId: app.bundleId,
-      isMinimized: app.isHidden,
-      isFocused: app.pid === frontPid,
-      workspace: null
-    }});
+  function unwrapStr(obj) {{
+    if (isNil(obj)) return null;
+    try {{
+      const s = ObjC.unwrap(obj);
+      return (s === null || s === undefined) ? null : String(s);
+    }} catch (_) {{
+      return null;
+    }}
   }}
-}}
 
-JSON.stringify(results);
+  function unwrapNum(obj, fallback) {{
+    if (isNil(obj)) return fallback;
+    try {{
+      const v = ObjC.unwrap(obj);
+      const n = Number(v);
+      return isNaN(n) ? fallback : n;
+    }} catch (_) {{
+      return fallback;
+    }}
+  }}
+
+  const selfPid = {};
+  const ws = $.NSWorkspace.sharedWorkspace;
+  const apps = ws.runningApplications;
+  const frontApp = ws.frontmostApplication;
+  const frontPid = isNil(frontApp) ? -1 : Number(frontApp.processIdentifier);
+
+  const appByPid = {{}};
+  const appOrder = [];
+
+  if (!isNil(apps)) {{
+    const appCount = Number(apps.count);
+    for (let i = 0; i < appCount; i++) {{
+      try {{
+        const app = apps.objectAtIndex(i);
+        if (isNil(app)) continue;
+        // NSApplicationActivationPolicyRegular === 0
+        if (Number(app.activationPolicy) !== 0) continue;
+
+        const pid = Number(app.processIdentifier);
+        if (!pid || pid === selfPid) continue;
+
+        const name = unwrapStr(app.localizedName) || 'App';
+        const bundleId = unwrapStr(app.bundleIdentifier);
+
+        let bundlePath = null;
+        const bUrl = app.bundleURL;
+        if (!isNil(bUrl)) {{
+          bundlePath = unwrapStr(bUrl.path);
+        }}
+        if (!bundlePath) {{
+          const eUrl = app.executableURL;
+          if (!isNil(eUrl)) {{
+            bundlePath = unwrapStr(eUrl.path);
+          }}
+        }}
+
+        const isHidden = Boolean(app.isHidden);
+        const isActive = Boolean(app.isActive) || pid === frontPid;
+
+        appByPid[pid] = {{ pid, name, bundleId, bundlePath, isHidden, isActive }};
+        appOrder.push(pid);
+      }} catch (_) {{}}
+    }}
+  }}
+
+  const results = [];
+  const seenPids = {{}};
+
+  // Enrich with on-screen window list via CoreGraphics (gracefully optional)
+  try {{
+    // kCGWindowListOptionOnScreenOnly (1) | kCGWindowListExcludeDesktopElements (16) = 17
+    const rawWinList = $.CGWindowListCopyWindowInfo(17, 0);
+    if (!isNil(rawWinList)) {{
+      const winList = ObjC.castRefToObject(rawWinList);
+      if (!isNil(winList)) {{
+        const count = Number(winList.count);
+        for (let i = 0; i < count; i++) {{
+          try {{
+            const info = winList.objectAtIndex(i);
+            if (isNil(info)) continue;
+
+            const pid = unwrapNum(info.objectForKey('kCGWindowOwnerPID'), 0);
+            const layer = unwrapNum(info.objectForKey('kCGWindowLayer'), -1);
+            if (layer !== 0 || !appByPid[pid]) continue;
+
+            const boundsObj = info.objectForKey('kCGWindowBounds');
+            if (!isNil(boundsObj)) {{
+              const w = unwrapNum(boundsObj.objectForKey('Width'), 100);
+              const h = unwrapNum(boundsObj.objectForKey('Height'), 100);
+              if (w < 50 || h < 50) continue;
+            }}
+
+            const winNum = unwrapNum(info.objectForKey('kCGWindowNumber'), 0);
+            const rawTitle = unwrapStr(info.objectForKey('kCGWindowName')) || '';
+            const app = appByPid[pid];
+
+            // Without Screen Recording permission, kCGWindowName is empty for other apps;
+            // keep one clean entry per PID when titles are unavailable.
+            if (!rawTitle && seenPids[pid]) continue;
+
+            seenPids[pid] = true;
+            results.push({{
+              windowId: `${{pid}}:${{winNum}}`,
+              pid: pid,
+              title: rawTitle || app.name,
+              appName: app.name,
+              executablePath: app.bundlePath,
+              appId: app.bundleId,
+              isMinimized: false,
+              isFocused: app.isActive,
+              workspace: null
+            }});
+          }} catch (_) {{}}
+        }}
+      }}
+    }}
+  }} catch (_) {{}}
+
+  // Include all remaining regular running apps (minimized, hidden, other Spaces, or CG fallback)
+  for (let i = 0; i < appOrder.length; i++) {{
+    const app = appByPid[appOrder[i]];
+    if (!seenPids[app.pid]) {{
+      results.push({{
+        windowId: `${{app.pid}}:0`,
+        pid: app.pid,
+        title: app.name,
+        appName: app.name,
+        executablePath: app.bundlePath,
+        appId: app.bundleId,
+        isMinimized: app.isHidden,
+        isFocused: app.isActive,
+        workspace: null
+      }});
+    }}
+  }}
+
+  return JSON.stringify(results);
+}})();
 "#,
             self_pid
         );
@@ -125,7 +210,7 @@ JSON.stringify(results);
             return Ok(Vec::new());
         }
         serde_json::from_str::<Vec<RunningWindow>>(&output)
-            .map_err(|e| format!("Failed to parse macOS window list: {}", e))
+            .map_err(|e| format!("Failed to parse macOS window list: {} (raw: {})", e, output))
     }
 
     fn focus_window(&self, window_id: &str) -> Result<(), String> {
@@ -137,12 +222,15 @@ JSON.stringify(results);
 
         let script = format!(
             r#"
-ObjC.import('AppKit');
-const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier({});
-if (app && !app.isNil()) {{
-  app.unhide;
-  app.activateWithOptions($.NSApplicationActivateIgnoringOtherApps | $.NSApplicationActivateAllWindows);
-}}
+(() => {{
+  ObjC.import('AppKit');
+  const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier({});
+  if (app && !(typeof app.isNil === 'function' && app.isNil())) {{
+    try {{ app.unhide; }} catch (_) {{}}
+    // NSApplicationActivateAllWindows (1) | NSApplicationActivateIgnoringOtherApps (2) = 3
+    app.activateWithOptions(3);
+  }}
+}})();
 "#,
             pid
         );
@@ -158,11 +246,13 @@ if (app && !app.isNil()) {{
 
         let script = format!(
             r#"
-ObjC.import('AppKit');
-const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier({});
-if (app && !app.isNil()) {{
-  app.terminate;
-}}
+(() => {{
+  ObjC.import('AppKit');
+  const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier({});
+  if (app && !(typeof app.isNil === 'function' && app.isNil())) {{
+    app.terminate;
+  }}
+}})();
 "#,
             pid
         );
@@ -176,7 +266,12 @@ if (app && !app.isNil()) {{
         }
 
         std::thread::spawn(move || {
-            let mut cmd = Command::new("open");
+            let open_bin = if Path::new("/usr/bin/open").exists() {
+                "/usr/bin/open"
+            } else {
+                "open"
+            };
+            let mut cmd = Command::new(open_bin);
             if clean_path.ends_with(".app") {
                 cmd.arg("-a").arg(&clean_path);
             } else {
@@ -216,16 +311,22 @@ if (app && !app.isNil()) {{
         let escaped = trimmed.replace('\\', "\\\\").replace('\'', "\\'");
         let script = format!(
             r#"
-ObjC.import('AppKit');
-const ws = $.NSWorkspace.sharedWorkspace;
-const img = ws.iconForFile('{}');
-if (!img || img.isNil()) {{ ''; }} else {{
+(() => {{
+  ObjC.import('AppKit');
+  function isNil(o) {{ return !o || (typeof o.isNil === 'function' && o.isNil()); }}
+  const ws = $.NSWorkspace.sharedWorkspace;
+  const img = ws.iconForFile('{}');
+  if (isNil(img)) return '';
   img.setSize($.NSMakeSize(48, 48));
   const tiff = img.TIFFRepresentation;
+  if (isNil(tiff)) return '';
   const rep = $.NSBitmapImageRep.imageRepWithData(tiff);
-  const png = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({{}}));
-  ObjC.unwrap(png.base64EncodedStringWithOptions(0));
-}}
+  if (isNil(rep)) return '';
+  // NSBitmapImageFileTypePNG === 4
+  const png = rep.representationUsingTypeProperties(4, $({{}}));
+  if (isNil(png)) return '';
+  return ObjC.unwrap(png.base64EncodedStringWithOptions(0));
+}})();
 "#,
             escaped
         );
@@ -248,7 +349,12 @@ if (!img || img.isNil()) {{ ''; }} else {{
         if target.ends_with(".app") {
             let plist = Path::new(&target).join("Contents/Info.plist");
             if plist.exists() {
-                if let Ok(out) = Command::new("defaults")
+                let defaults_bin = if Path::new("/usr/bin/defaults").exists() {
+                    "/usr/bin/defaults"
+                } else {
+                    "defaults"
+                };
+                if let Ok(out) = Command::new(defaults_bin)
                     .args(["read", &plist.to_string_lossy(), "CFBundleIdentifier"])
                     .output()
                 {
@@ -275,18 +381,22 @@ if (!img || img.isNil()) {{ ''; }} else {{
     fn center_mouse_cursor(&self) {
         let _ = run_jxa(
             r#"
-ObjC.import('CoreGraphics');
-const bounds = $.CGDisplayBounds($.CGMainDisplayID());
-const pt = $.CGPointMake(bounds.size.width / 2, bounds.size.height / 2);
-$.CGWarpMouseCursorPosition(pt);
+(() => {
+  ObjC.import('CoreGraphics');
+  const bounds = $.CGDisplayBounds($.CGMainDisplayID());
+  const pt = $.CGPointMake(bounds.size.width / 2, bounds.size.height / 2);
+  $.CGWarpMouseCursorPosition(pt);
+})();
 "#,
         );
     }
 
     fn status(&self) -> PlatformStatus {
-        let ax_ok = run_jxa("ObjC.import('ApplicationServices'); $.AXIsProcessTrusted();")
-            .map(|s| s.trim() == "true" || s.trim() == "1")
-            .unwrap_or(false);
+        let ax_ok = run_jxa(
+            "(() => { try { ObjC.import('ApplicationServices'); return String(Boolean($.AXIsProcessTrusted())); } catch (_) { return 'false'; } })();",
+        )
+        .map(|s| s.trim() == "true" || s.trim() == "1")
+        .unwrap_or(false);
 
         PlatformStatus {
             os: "macos".to_string(),
