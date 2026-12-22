@@ -33,6 +33,60 @@ impl Default for AppState {
     }
 }
 
+/// Centers the window on the monitor that holds the mouse cursor.
+/// Returns false if the monitor could not be determined.
+fn center_window_on_cursor_monitor(
+    app: &tauri::AppHandle,
+    window: &tauri::WebviewWindow,
+    logical_width: f64,
+    logical_height: f64,
+) -> bool {
+    let Ok(cursor) = app.cursor_position() else {
+        return false;
+    };
+    let Ok(monitors) = app.available_monitors() else {
+        return false;
+    };
+
+    if cfg!(target_os = "macos") {
+        // macOS: cursor uses the primary scale, monitors use their own, so compare in logical points
+        let primary_scale = app
+            .primary_monitor()
+            .ok()
+            .flatten()
+            .map(|m| m.scale_factor())
+            .unwrap_or(1.0);
+        let (cx, cy) = (cursor.x / primary_scale, cursor.y / primary_scale);
+        for m in &monitors {
+            let scale = m.scale_factor();
+            let (x, y) = (m.position().x as f64 / scale, m.position().y as f64 / scale);
+            let (w, h) = (m.size().width as f64 / scale, m.size().height as f64 / scale);
+            if cx >= x && cx < x + w && cy >= y && cy < y + h {
+                let _ = window.set_position(tauri::LogicalPosition::new(
+                    x + (w - logical_width) / 2.0,
+                    y + (h - logical_height) / 2.0,
+                ));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    for m in &monitors {
+        let (x, y) = (m.position().x as f64, m.position().y as f64);
+        let (w, h) = (m.size().width as f64, m.size().height as f64);
+        if cursor.x >= x && cursor.x < x + w && cursor.y >= y && cursor.y < y + h {
+            let scale = m.scale_factor();
+            let _ = window.set_position(tauri::PhysicalPosition::new(
+                (x + (w - logical_width * scale) / 2.0) as i32,
+                (y + (h - logical_height * scale) / 2.0) as i32,
+            ));
+            return true;
+        }
+    }
+    false
+}
+
 pub fn activate_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let settings = settings::load_settings();
@@ -73,7 +127,23 @@ pub fn activate_window(app: &tauri::AppHandle) {
             show_unpinned_bar,
         );
 
-        if settings.position_mode != "remember_position" {
+        let mut placed = false;
+        if settings.position_mode == "cursor_monitor" {
+            let dims = commands::calculate_switcher_window_dimensions(
+                settings.rows,
+                settings.columns,
+                settings.cell_width,
+                settings.cell_height,
+                show_unpinned_bar,
+            );
+            placed = center_window_on_cursor_monitor(
+                app,
+                &window,
+                dims.required_width,
+                dims.required_height,
+            );
+        }
+        if !placed && settings.position_mode != "remember_position" {
             let _ = window.center();
         }
 

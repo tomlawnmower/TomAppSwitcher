@@ -102,7 +102,8 @@ impl PlatformBackend for MacOsBackend {
         if (Number(app.activationPolicy) !== 0) continue;
 
         const pid = Number(app.processIdentifier);
-        if (!pid || pid === selfPid) continue;
+        // Skip invalid pids (e.g. -1 for apps still launching or quitting)
+        if (!pid || pid <= 0 || pid === selfPid) continue;
 
         const name = unwrapStr(app.localizedName) || 'App';
         const bundleId = unwrapStr(app.bundleIdentifier);
